@@ -176,3 +176,20 @@ func TestOpenReaderRefusesToResize(t *testing.T) {
 		t.Errorf("Sync over a plain reader = %v", err)
 	}
 }
+
+// noSyncWriter is writable but has no Sync: nothing it holds can be made durable.
+type noSyncWriter struct{ b []byte }
+
+func (n *noSyncWriter) ReadAt(p []byte, off int64) (int, error) {
+	return bytes.NewReader(n.b).ReadAt(p, off)
+}
+func (n *noSyncWriter) WriteAt(p []byte, off int64) (int, error) { return copy(n.b[off:], p), nil }
+
+// A writable reader with no Sync must not claim durability.
+func TestOpenReaderSyncWithoutBackingSync(t *testing.T) {
+	d := &readerDevice{r: &noSyncWriter{b: make([]byte, 4096)}, size: 4096}
+	err := d.Sync()
+	if !errors.Is(err, ErrSyncUnsupported) || !errors.Is(err, errors.ErrUnsupported) {
+		t.Errorf("Sync = %v, want ErrSyncUnsupported (wrapping errors.ErrUnsupported)", err)
+	}
+}

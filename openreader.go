@@ -67,15 +67,28 @@ func (d *readerDevice) WriteAt(p []byte, off int64) (int, error) {
 	return w.WriteAt(p, off)
 }
 
-// Sync reaches the reader's own Sync when it has one -- an *os.File does --
-// and is otherwise nothing to do rather than an error: a caller that cannot
-// write has nothing to flush.
+// Sync reaches the reader's own Sync when it has one -- an *os.File does. A
+// reader that cannot be written has nothing to flush and returns nil. A
+// writable reader with no Sync cannot promise durability: it returns
+// ErrSyncUnsupported (it used to return nil, which a fsync-failure latch above
+// could not tell from a real flush).
 func (d *readerDevice) Sync() error {
 	if s, ok := d.r.(interface{ Sync() error }); ok {
 		return s.Sync()
 	}
-	return nil
+	if _, ok := d.r.(io.WriterAt); !ok {
+		return nil
+	}
+	return ErrSyncUnsupported
 }
+
+// ErrSyncUnsupported is what Sync returns when the volume's backing store is
+// writable but has no Sync of its own (an in-memory image, a caller's bare
+// io.WriterAt). It wraps errors.ErrUnsupported, the way fsync(2) answers
+// EINVAL for an object that cannot be synchronised. A caller that only wants
+// the data written, not durable, may treat errors.Is(err, ErrSyncUnsupported)
+// as success.
+var ErrSyncUnsupported = fmt.Errorf("ext4: the backing store has no Sync, so durability cannot be promised: %w", errors.ErrUnsupported)
 
 func (d *readerDevice) Size() (int64, error) { return d.size, nil }
 

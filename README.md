@@ -167,7 +167,8 @@ if o, ok := fs.(filesystem.Opener); ok {
     if w, ok := f.(filesystem.WritableFile); ok {
         _, err := w.WriteAt(buf, 1<<30) // io.WriterAt semantics, exactly
         _ = w.Truncate(1 << 20)         // grow is free; shrink frees blocks
-        _ = w.Sync()                    // fsync(2) on a file-backed image
+        _ = w.Sync()                    // fsync(2) on a file-backed image;
+                                        // errors.Is(err, ErrSyncUnsupported) when the backing has no Sync (in-memory image)
         _ = err
     }
     // otherwise: ReadFile, splice, WriteFile — correct, and quadratic.
