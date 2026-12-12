@@ -44,9 +44,7 @@ func (in *inode) blockMapWalk(f readerWriterAt, fsOffset int64, sb *superblock, 
 	if bs < 4 {
 		return nil, nil, fmt.Errorf("ext4: blockMap: invalid block size %d", sb.BlockSize)
 	}
-	if in.size == 0 && !all {
-		return nil, nil, nil
-	}
+	// A size of zero gives nblocks == 0 and both loops below are skipped.
 	nblocks := in.size / bs
 	if in.size%bs != 0 {
 		nblocks++
