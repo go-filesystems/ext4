@@ -3,6 +3,7 @@ package filesystem_ext4
 import (
 	"encoding/binary"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/go-volumes/safeio"
@@ -73,7 +74,9 @@ func TestAuditBlockMapPointerPastEnd(t *testing.T) {
 		le.PutUint32(in.raw[inodeOffBlock+i*4:], uint32(1+i))
 	}
 	le.PutUint32(in.raw[inodeOffBlock+12*4:], 60)
-	if _, err := in.blockMapExtents(f, 0, sb); !errors.Is(err, safeio.ErrOutOfBounds) {
-		t.Fatalf("indirect: err = %v, want ErrOutOfBounds", err)
+	// The walk's own check must name the indirect block (readRawBlock would
+	// refuse it too, one layer down, with a different message).
+	if _, err := in.blockMapExtents(f, 0, sb); !errors.Is(err, safeio.ErrOutOfBounds) || !strings.Contains(err.Error(), "block map indirect block") {
+		t.Fatalf("indirect: err = %v, want ErrOutOfBounds from the walk", err)
 	}
 }
