@@ -22,8 +22,21 @@ Pure-Go read/write access to ext4 filesystem images.
 - No external tools required for normal operations (some cross-check tests use `mke2fs`).
 - No CGO.
 
-This package supports extents, 64-bit block numbers, flex_bg, directory
-htree indexing, CRC32c metadata checksums, and automatic partition detection.
+This package supports extents, CRC32c metadata checksums and automatic
+partition detection. It reads 64-bit block numbers and flex_bg layouts and
+indexed (htree) directories, but `Format` does not create those features
+(no `64bit`, `flex_bg`, journal, `metadata_csum`, `huge_file`, `dir_nlink`),
+and directory insertion appends to the linear entry list without maintaining an
+htree index.
+
+**Feature gating.** On open, an incompat feature the reader cannot decode
+(`compression`, `meta_bg`, `journal_dev`, `dirdata`, unknown bits) is refused
+with `ErrUnsupportedFeature`. A feature the writer does not maintain (for
+example `encrypt`, `casefold`, `bigalloc`, an unreplayed in-image journal
+`needs_recovery`, unknown ro_compat bits) leaves the image readable and refuses
+every write with `ErrUnsupportedFeature`, so the image is never half-updated.
+Names longer than 255 bytes are refused with `ErrNameTooLong`. The journal is a
+sidecar file; an in-image JBD2 journal is not replayed.
 It also reads the classic ext2/ext3 indirect **block map** (single-, double-
 and triple-indirect), **inline data** (small files and directories stored in
 the inode/xattr area), and **sparse files** (unallocated holes read back as
@@ -87,10 +100,10 @@ https://docs.kernel.org/filesystems/ext4/
 | Read at an offset | ✅ | `OpenFile(path)` → `io.ReaderAt` + `Size()` (`filesystem.Opener` / `filesystem.File`). Snapshots the inode's block map — extents, ext2/3 indirect map, or inline data — and reads no file data at open, so a 4 KiB read out of a 4 GiB file costs 4 KiB. Holes read as zeros, as `ReadFile` produces them |
 | Write at an offset | ✅ | `OpenFile(path)` → `io.WriterAt` + `Truncate` + `Sync` (`filesystem.WritableFile`), for extent-mapped inodes. Writes only the bytes given, allocates only the blocks the range touches, and **keeps the file sparse**: a write far past the end leaves the gap a hole. Inline-data and ext2/3 block-map inodes come back as a plain read-only `File`, so a caller falls back rather than failing |
 | Inline data | ✅ | Reads small files and directories stored inline in the inode/xattr area |
-| MkDir / Delete / Rename | ✅ | Directory and rename operations implemented |
+| MkDir / Delete / Rename | ✅ | Directory and rename operations implemented; entries are appended to the linear list (no htree index maintenance); deleting an ext2/3 block-map file frees its data and indirect blocks |
 | Timestamps | ✅ | `filesystem.TimesReader`: atime/mtime/ctime at 1 ns (with the `_extra` epoch bits, through 2446) when the inode holds the extra word, else 1 s; `Btime` from `i_crtime` only on inodes large enough to hold it. Symlinks are not followed |
 | ReadLink / Symlinks | ✅ | Fast (in-inode) and slow (out-of-line) targets |
-| Metadata serialization (BGD/bitmaps/inode-table) | ✅ | Writes + `metadata_csum` supported |
+| Metadata serialization (BGD/bitmaps/inode-table) | ✅ | Writes + `metadata_csum` maintained on images that already carry it; `Format` does not enable it |
 | Online resize (`Grow` / `Shrink` / `Resize`) | ✅ | `Grow` adds block groups; `Shrink` frees already-free trailing groups (non-relocating, resize2fs-style); `Resize` dispatches to whichever direction the new size requires. `Open`/`Format` return `filesystem.Filesystem`, so callers reach these by type-asserting to an interface exposing the method, e.g. `fs.(interface{ Resize(int64) error })` |
 | IOCTLs (GetFlags/SetFlags) | ✅ | Tooling-level ioctl support implemented |
 | CheckImage / RepairImage hooks | ✅ | Programmatic fsck/repair entry points |

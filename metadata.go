@@ -88,12 +88,12 @@ func (fs *ext4FS) Chown(path string, uid, gid uint32) error {
 	})
 }
 
-// Chtimes sets atime and mtime at path (second resolution, matching this
-// driver's 32-bit timestamp handling). ctime is refreshed to now per POSIX.
+// Chtimes sets atime and mtime at path. Inodes that announce the _extra words
+// keep nanoseconds and the epoch bits (dates past 2038); 128-byte inodes keep
+// whole seconds in the 32-bit signed field. ctime is refreshed to now per POSIX.
 func (fs *ext4FS) Chtimes(path string, atime, mtime time.Time) error {
 	return fs.withInodeForUpdate(path, func(in *inode) {
-		le := binary.LittleEndian
-		le.PutUint32(in.raw[inodeOffATime:], uint32(atime.Unix()))
-		le.PutUint32(in.raw[inodeOffMTime:], uint32(mtime.Unix()))
+		encodeInodeTime(in.raw, inodeOffATime, inodeOffATimeExtra, atime)
+		encodeInodeTime(in.raw, inodeOffMTime, inodeOffMTimeExtra, mtime)
 	})
 }

@@ -968,9 +968,11 @@ func buildExtents(physBlocks []uint64) []extentLeaf {
 // writeSuperblock if needed).
 func freeInodeBlocks(f readerWriterAt, fsOffset int64, sb *superblock, in *inode) error {
 	flags := in.flags()
+	if flags&InodeFlagInlineData != 0 {
+		return nil // data lives in the inode: no blocks to free
+	}
 	if flags&InodeFlagExtents == 0 {
-		// Old-style block map: not supported, silently skip.
-		return nil
+		return freeBlockMapBlocks(f, fsOffset, sb, in)
 	}
 	exts, err := in.extents(f, fsOffset, sb)
 	if err != nil {
@@ -991,6 +993,35 @@ func freeInodeBlocks(f readerWriterAt, fsOffset int64, sb *superblock, in *inode
 	}
 	for _, n := range nodes {
 		if err := freeBlock(f, fsOffset, sb, n); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// freeBlockMapBlocks frees the data and indirect blocks of an ext2/ext3 style
+// block-map inode (EXT4_EXTENTS_FL clear). i_block holds a block map only for
+// regular files, directories and slow symlinks; fast symlinks keep their target
+// there and device nodes their numbers, so those are left alone. The map is
+// read completely BEFORE any block is freed, so a hostile map (out of range,
+// shared indirect block, over budget) is refused with nothing changed.
+func freeBlockMapBlocks(f readerWriterAt, fsOffset int64, sb *superblock, in *inode) error {
+	if !(in.isRegular() || in.isDir() || (in.isSymlink() && in.size > 60)) {
+		return nil
+	}
+	leaves, meta, err := in.blockMapWalk(f, fsOffset, sb, true)
+	if err != nil {
+		return err
+	}
+	for _, e := range leaves {
+		for blk := uint64(0); blk < uint64(e.Count); blk++ {
+			if err := freeBlock(f, fsOffset, sb, e.PhysBlock+blk); err != nil {
+				return err
+			}
+		}
+	}
+	for _, b := range meta {
+		if err := freeBlock(f, fsOffset, sb, b); err != nil {
 			return err
 		}
 	}
