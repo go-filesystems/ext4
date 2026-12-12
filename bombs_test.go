@@ -322,7 +322,9 @@ func TestBomb_BlockMapBudgetExact(t *testing.T) {
 		le.PutUint32(in.raw[inodeOffBlock+12*4:], 20)
 		return &memFile{buf: backing}, in
 	}
-	sb := &superblock{BlockSize: bs, InodeSize: 256, BlocksCount: 14}
+	// The pointers name blocks up to 31, so blocks_count is 40; the device
+	// holds 14 blocks, which is what sets the budget.
+	sb := &superblock{BlockSize: bs, InodeSize: 256, BlocksCount: 40, deviceBytes: 14 * bs}
 	// 12 direct + the indirect block + 1 indirect entry = 14 charged.
 	f, in := build(1)
 	leaves, err := in.blockMapExtents(f, 0, sb)

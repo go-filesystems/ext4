@@ -323,6 +323,9 @@ func (fs *ext4FS) Rename(oldPath, newPath string) error {
 // readRawBlock reads one filesystem block (sb.BlockSize bytes) by absolute
 // block number.
 func readRawBlock(f readerWriterAt, fsOffset int64, sb *superblock, blockNum uint64) ([]byte, error) {
+	if err := sb.checkBlockRun(blockNum, 1); err != nil {
+		return nil, err
+	}
 	buf := make([]byte, sb.BlockSize)
 	off := fsOffset + int64(blockNum)*int64(sb.BlockSize)
 	if _, err := f.ReadAt(buf, off); err != nil {
@@ -333,6 +336,11 @@ func readRawBlock(f readerWriterAt, fsOffset int64, sb *superblock, blockNum uin
 
 // writeRawBlock writes one filesystem block by absolute block number.
 func writeRawBlock(f readerWriterAt, fsOffset int64, sb *superblock, blockNum uint64, data []byte) error {
+	// Never write a block the filesystem does not own: a pointer read from the
+	// image is untrusted (and the backing store may be larger than the fs).
+	if err := sb.checkBlockRun(blockNum, 1); err != nil {
+		return err
+	}
 	// writeRawBlock delegates locking/ordering to writeAtWithTrace which
 	// centralizes inode-table overlap detection under the BGD->inode
 	// canonical ordering. Keeping duplicate checks here risks TOCTOU.
