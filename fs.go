@@ -12,6 +12,7 @@ import (
 	"time"
 
 	filesystem "github.com/go-filesystems/interface"
+	"github.com/go-volumes/safeio"
 )
 
 var readLinkReadInode = readInode
@@ -80,6 +81,19 @@ func openFromDevice(dev blockDevice, partIndex int, opts Options) (filesystem.Fi
 	}
 	if devSize > off {
 		sb.deviceBytes = devSize - off
+	}
+	// blocks_count is the bound every block number is checked against, so it
+	// must be non-zero and must not claim more than the backing store holds
+	// (a larger claim would bring the bytes of a neighbouring partition inside
+	// the bound).
+	if sb.BlocksCount == 0 {
+		dev.Close()
+		return nil, fmt.Errorf("ext4: superblock declares zero blocks: %w", safeio.ErrOutOfBounds)
+	}
+	if sb.deviceBytes > 0 && sb.BlocksCount > uint64(sb.deviceBytes)/uint64(sb.BlockSize) {
+		dev.Close()
+		return nil, fmt.Errorf("ext4: superblock declares %d blocks of %d bytes but the device holds %d bytes: %w",
+			sb.BlocksCount, sb.BlockSize, sb.deviceBytes, safeio.ErrOutOfBounds)
 	}
 	// Try to open a sidecar journal (best-effort). If a journal is present
 	// ReplayOnOpen will apply any committed transactions.
