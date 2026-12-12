@@ -69,7 +69,7 @@ func openFromDevice(dev blockDevice, partIndex int, opts Options) (filesystem.Fi
 	// table against the backing device (M2). Size() failing is non-fatal: pass
 	// 0 so partitionOffset falls back to its internal overflow-safe ceiling.
 	devSize, _ := dev.Size()
-	off, err := partitionOffset(dev, partIndex, devSize)
+	off, partLen, err := partitionBounds(dev, partIndex, devSize)
 	if err != nil {
 		dev.Close()
 		return nil, err
@@ -81,6 +81,12 @@ func openFromDevice(dev blockDevice, partIndex int, opts Options) (filesystem.Fi
 	}
 	if devSize > off {
 		sb.deviceBytes = devSize - off
+	}
+	// The partition table's own length is the tighter bound: the rest of the
+	// disk after this partition belongs to other partitions. A zero length
+	// (bare image, or an MBR entry with a zero sector count) keeps the device.
+	if partLen > 0 && (sb.deviceBytes == 0 || partLen < sb.deviceBytes) {
+		sb.deviceBytes = partLen
 	}
 	// blocks_count is the bound every block number is checked against, so it
 	// must be non-zero and must not claim more than the backing store holds

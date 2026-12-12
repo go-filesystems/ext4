@@ -21,6 +21,15 @@ import (
 // A bare filesystem image (no GPT header, no MBR signature) yields offset 0,
 // preserving the original fallback behaviour.
 func partitionOffset(r io.ReaderAt, partIndex int, deviceSize int64) (int64, error) {
+	off, _, err := partitionBounds(r, partIndex, deviceSize)
+	return off, err
+}
+
+// partitionBounds is partitionOffset that also returns the partition length in
+// bytes, as validated by go-volumes/gpt (StartOffset+Length <= deviceSize). The
+// length is 0 when there is no table (bare image) or when an MBR entry records
+// a zero sector count; callers then fall back to the device size.
+func partitionBounds(r io.ReaderAt, partIndex int, deviceSize int64) (int64, int64, error) {
 	if deviceSize <= 0 {
 		// Unknown size: use a large but finite ceiling so go-volumes/gpt still
 		// validates entry-array bounds and partition ranges against overflow.
@@ -31,11 +40,11 @@ func partitionOffset(r io.ReaderAt, partIndex int, deviceSize int64) (int64, err
 		part, err := gpt.ByIndex(r, deviceSize, partIndex)
 		if err != nil {
 			if errors.Is(err, gpt.ErrNoTable) {
-				return 0, nil
+				return 0, 0, nil
 			}
-			return 0, fmt.Errorf("ext4: %w", err)
+			return 0, 0, fmt.Errorf("ext4: %w", err)
 		}
-		return part.StartOffset, nil
+		return part.StartOffset, part.Length, nil
 	}
 
 	// Auto-select the first Linux data partition. Mirror the historical rule:
@@ -44,19 +53,19 @@ func partitionOffset(r io.ReaderAt, partIndex int, deviceSize int64) (int64, err
 	parts, err := gpt.List(r, deviceSize)
 	if err != nil {
 		if errors.Is(err, gpt.ErrNoTable) {
-			return 0, nil
+			return 0, 0, nil
 		}
-		return 0, fmt.Errorf("ext4: %w", err)
+		return 0, 0, fmt.Errorf("ext4: %w", err)
 	}
 	for _, p := range parts {
 		if p.Scheme == gpt.SchemeGPT && p.TypeGUID == gpt.LinuxFilesystemGUID {
-			return p.StartOffset, nil
+			return p.StartOffset, p.Length, nil
 		}
 		// For MBR, mirror the historical rule: a Linux (type 0x83) entry whose
 		// start LBA is 0 was treated as unused and skipped.
 		if p.Scheme == gpt.SchemeMBR && p.MBRType == 0x83 && p.StartOffset != 0 {
-			return p.StartOffset, nil
+			return p.StartOffset, p.Length, nil
 		}
 	}
-	return 0, fmt.Errorf("ext4: no Linux data partition found")
+	return 0, 0, fmt.Errorf("ext4: no Linux data partition found")
 }
