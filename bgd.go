@@ -74,7 +74,9 @@ func synthBlockBitmap(sb *superblock, g uint32, d *bgd, size int) []byte {
 	mark(d.InodeTableBlock, uint64(sb.InodesPerGroup)*uint64(sb.InodeSize)/uint64(sb.BlockSize))
 	// Blocks past the end of the filesystem and the bitmap's padding.
 	end := uint64(sb.BlocksPerGroup)
-	if left := sb.BlocksCount - start; start+end > sb.BlocksCount {
+	if start >= sb.BlocksCount {
+		end = 0
+	} else if left := sb.BlocksCount - start; end > left {
 		end = left
 	}
 	for i := int(end); i < size*8; i++ {
@@ -120,11 +122,35 @@ func readBGD(f readerWriterAt, fsOffset int64, sb *superblock, g uint32) (*bgd, 
 		return nil, err
 	}
 	d := decodeBGD(raw, sb)
+	// The bitmaps and the inode table are located by the descriptor and every
+	// allocation, free and inode access goes through them: they must lie inside
+	// the filesystem before anything is read from or written to them.
+	if err := d.checkBounds(sb, g); err != nil {
+		return nil, err
+	}
 	if ext4LockDebug {
 		_, file, line, _ := runtime.Caller(1)
 		debugPrintf("DEBUG ReadBGD g=%d FreeBlocksCount=%d caller=%s:%d\n", g, d.FreeBlocksCount, file, line)
 	}
 	return d, nil
+}
+
+// checkBounds refuses a descriptor whose bitmaps or inode table lie outside the
+// filesystem.
+func (d *bgd) checkBounds(sb *superblock, g uint32) error {
+	if err := sb.checkBlockRun(d.BlockBitmapBlock, 1); err != nil {
+		return fmt.Errorf("ext4: group %d block bitmap: %w", g, err)
+	}
+	if err := sb.checkBlockRun(d.InodeBitmapBlock, 1); err != nil {
+		return fmt.Errorf("ext4: group %d inode bitmap: %w", g, err)
+	}
+	if sb.BlockSize != 0 {
+		itBlocks := (uint64(sb.InodesPerGroup)*uint64(sb.InodeSize) + uint64(sb.BlockSize) - 1) / uint64(sb.BlockSize)
+		if err := sb.checkBlockRun(d.InodeTableBlock, itBlocks); err != nil {
+			return fmt.Errorf("ext4: group %d inode table: %w", g, err)
+		}
+	}
+	return nil
 }
 
 func decodeBGD(raw []byte, sb *superblock) *bgd {
