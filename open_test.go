@@ -434,12 +434,18 @@ func TestNewFileSizeExceedsFilesystem(t *testing.T) {
 
 	// One block of filesystem: /big.bin's 300 000-byte i_size cannot fit.
 	fs.sb.BlocksCount = 1
-	if _, err := fs.OpenFile("/big.bin"); !errors.Is(err, safeio.ErrTooLarge) {
-		t.Fatalf("OpenFile with tiny BlocksCount = %v, want safeio.ErrTooLarge", err)
+	// The extents of /big.bin now lie past the (shrunken) filesystem, so the
+	// extent bound may refuse it before the size ceiling does: either is a
+	// refusal, and both paths must refuse.
+	refused := func(err error) bool {
+		return errors.Is(err, safeio.ErrTooLarge) || errors.Is(err, safeio.ErrOutOfBounds)
 	}
-	// ReadFile refuses it the same way, so the two paths agree.
-	if _, err := fsIfc.ReadFile("/big.bin"); !errors.Is(err, safeio.ErrTooLarge) {
-		t.Fatalf("ReadFile with tiny BlocksCount = %v, want safeio.ErrTooLarge", err)
+	if _, err := fs.OpenFile("/big.bin"); !refused(err) {
+		t.Fatalf("OpenFile with tiny BlocksCount = %v, want a bounds refusal", err)
+	}
+	// ReadFile refuses it too, so the two paths agree.
+	if _, err := fsIfc.ReadFile("/big.bin"); !refused(err) {
+		t.Fatalf("ReadFile with tiny BlocksCount = %v, want a bounds refusal", err)
 	}
 }
 

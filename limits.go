@@ -128,6 +128,39 @@ func journalReserveDescs(rem int64, nDesc uint32) (int64, error) {
 	return rem - int64(need), nil
 }
 
+// checkBlockRun refuses a run of count blocks starting at physical block start
+// unless the whole run lies inside the filesystem (start+count <= blocks_count).
+// Every block number read from an image is untrusted: with metadata_csum off
+// nothing else vetoes it, and a backing store larger than the filesystem (a
+// partition inside a disk) would serve the bytes of its neighbours. A zero
+// blocks_count means a synthetic superblock with no declared size, as in the
+// other bounds checks. The comparison cannot wrap: start and count are
+// compared against the limit, never summed first.
+func (sb *superblock) checkBlockRun(start, count uint64) error {
+	bc := atomic.LoadUint64(&sb.BlocksCount)
+	if bc == 0 {
+		return nil
+	}
+	if start >= bc || count > bc-start {
+		return fmt.Errorf("ext4: blocks %d+%d outside the filesystem (blocks=%d): %w", start, count, bc, safeio.ErrOutOfBounds)
+	}
+	return nil
+}
+
+// validateLeafBounds refuses any non-empty leaf that is not wholly inside the
+// filesystem.
+func validateLeafBounds(sb *superblock, leaves []extentLeaf, inodeNum uint32) error {
+	for _, l := range leaves {
+		if l.Count == 0 {
+			continue
+		}
+		if err := sb.checkBlockRun(l.PhysBlock, uint64(l.Count)); err != nil {
+			return fmt.Errorf("inode %d extent at logical block %d: %w", inodeNum, l.LogBlock, err)
+		}
+	}
+	return nil
+}
+
 // validateExtents refuses an extent list whose leaves overlap, logically or
 // physically. A valid ext4 inode maps each logical block at most once and never
 // maps two logical blocks onto one physical block, so overlap is corruption --

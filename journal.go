@@ -1271,6 +1271,11 @@ func (j *Journal) ReplayOnOpen() error {
 			if blk >= uint64(j.sb.BlocksCount) {
 				return fmt.Errorf("journal replay: block %d out of range", blk)
 			}
+			// The payload may span several blocks: the whole run must fit.
+			runBlocks := (uint64(len(datas[i])) + uint64(j.blockSize) - 1) / uint64(j.blockSize)
+			if err := j.sb.checkBlockRun(blk, runBlocks); err != nil {
+				return fmt.Errorf("journal replay: %w", err)
+			}
 			off := j.fsOffset + int64(blk)*int64(j.blockSize)
 			if _, err := writeAtWithTrace(j.f, j.fsOffset, j.sb, off, datas[i]); err != nil {
 				return fmt.Errorf("journal replay apply block %d: %w", blk, err)

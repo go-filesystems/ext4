@@ -28,9 +28,9 @@ func TestBGDPreservesOtherFields(t *testing.T) {
 	copy(raw, origRaw)
 	// Tweak the inode-table field (offset 8..11) and flags (offset 18..19)
 	raw[8] = 0x12
-	raw[9] = 0x34
-	raw[10] = 0x56
-	raw[11] = 0x78
+	raw[9] = 0x03 // 0x312: a block inside the filesystem (ReadBGD bounds the table)
+	raw[10] = 0x00
+	raw[11] = 0x00
 	raw[18] = 0xBE
 	raw[19] = 0xEF
 
@@ -92,7 +92,7 @@ func TestBGDPreservesOtherFields(t *testing.T) {
 	}
 
 	// Verify our non-count fields were preserved in the descriptor bytes.
-	if d2.InodeTableBlock&0xFFFFFFFF != 0x78563412 {
+	if d2.InodeTableBlock&0xFFFFFFFF != 0x312 {
 		t.Fatalf("InodeTableBlock not preserved: got=0x%x", d2.InodeTableBlock&0xFFFFFFFF)
 	}
 	if d2.Flags != 0xEFBE { // little-endian bytes BE EF -> 0xEFBE

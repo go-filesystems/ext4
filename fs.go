@@ -12,6 +12,7 @@ import (
 	"time"
 
 	filesystem "github.com/go-filesystems/interface"
+	"github.com/go-volumes/safeio"
 )
 
 var readLinkReadInode = readInode
@@ -68,7 +69,7 @@ func openFromDevice(dev blockDevice, partIndex int, opts Options) (filesystem.Fi
 	// table against the backing device (M2). Size() failing is non-fatal: pass
 	// 0 so partitionOffset falls back to its internal overflow-safe ceiling.
 	devSize, _ := dev.Size()
-	off, err := partitionOffset(dev, partIndex, devSize)
+	off, partLen, err := partitionBounds(dev, partIndex, devSize)
 	if err != nil {
 		dev.Close()
 		return nil, err
@@ -80,6 +81,25 @@ func openFromDevice(dev blockDevice, partIndex int, opts Options) (filesystem.Fi
 	}
 	if devSize > off {
 		sb.deviceBytes = devSize - off
+	}
+	// The partition table's own length is the tighter bound: the rest of the
+	// disk after this partition belongs to other partitions. A zero length
+	// (bare image, or an MBR entry with a zero sector count) keeps the device.
+	if partLen > 0 && (sb.deviceBytes == 0 || partLen < sb.deviceBytes) {
+		sb.deviceBytes = partLen
+	}
+	// blocks_count is the bound every block number is checked against, so it
+	// must be non-zero and must not claim more than the backing store holds
+	// (a larger claim would bring the bytes of a neighbouring partition inside
+	// the bound).
+	if sb.BlocksCount == 0 {
+		dev.Close()
+		return nil, fmt.Errorf("ext4: superblock declares zero blocks: %w", safeio.ErrOutOfBounds)
+	}
+	if sb.deviceBytes > 0 && sb.BlocksCount > uint64(sb.deviceBytes)/uint64(sb.BlockSize) {
+		dev.Close()
+		return nil, fmt.Errorf("ext4: superblock declares %d blocks of %d bytes but the device holds %d bytes: %w",
+			sb.BlocksCount, sb.BlockSize, sb.deviceBytes, safeio.ErrOutOfBounds)
 	}
 	// Try to open a sidecar journal (best-effort). If a journal is present
 	// ReplayOnOpen will apply any committed transactions.
@@ -323,6 +343,9 @@ func (fs *ext4FS) Rename(oldPath, newPath string) error {
 // readRawBlock reads one filesystem block (sb.BlockSize bytes) by absolute
 // block number.
 func readRawBlock(f readerWriterAt, fsOffset int64, sb *superblock, blockNum uint64) ([]byte, error) {
+	if err := sb.checkBlockRun(blockNum, 1); err != nil {
+		return nil, err
+	}
 	buf := make([]byte, sb.BlockSize)
 	off := fsOffset + int64(blockNum)*int64(sb.BlockSize)
 	if _, err := f.ReadAt(buf, off); err != nil {
@@ -333,6 +356,11 @@ func readRawBlock(f readerWriterAt, fsOffset int64, sb *superblock, blockNum uin
 
 // writeRawBlock writes one filesystem block by absolute block number.
 func writeRawBlock(f readerWriterAt, fsOffset int64, sb *superblock, blockNum uint64, data []byte) error {
+	// Never write a block the filesystem does not own: a pointer read from the
+	// image is untrusted (and the backing store may be larger than the fs).
+	if err := sb.checkBlockRun(blockNum, 1); err != nil {
+		return err
+	}
 	// writeRawBlock delegates locking/ordering to writeAtWithTrace which
 	// centralizes inode-table overlap detection under the BGD->inode
 	// canonical ordering. Keeping duplicate checks here risks TOCTOU.

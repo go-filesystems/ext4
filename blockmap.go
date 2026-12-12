@@ -62,6 +62,9 @@ func (in *inode) blockMapExtents(f readerWriterAt, fsOffset int64, sb *superbloc
 		if err := charge(); err != nil {
 			return err
 		}
+		if err := sb.checkBlockRun(phys, 1); err != nil {
+			return fmt.Errorf("ext4: inode %d block map: %w", in.num, err)
+		}
 		if lbn > math.MaxUint32 {
 			return fmt.Errorf("ext4: inode %d block map reaches logical block %d: %w", in.num, lbn, safeio.ErrOutOfBounds)
 		}
@@ -85,6 +88,9 @@ func (in *inode) blockMapExtents(f readerWriterAt, fsOffset int64, sb *superbloc
 	walk = func(level int, blk, base uint64) error {
 		if err := charge(); err != nil {
 			return err
+		}
+		if err := sb.checkBlockRun(blk, 1); err != nil {
+			return fmt.Errorf("ext4: inode %d block map indirect block: %w", in.num, err)
 		}
 		if err := visited.Check(blk); err != nil {
 			return fmt.Errorf("ext4: inode %d block map reuses indirect block %d: %w", in.num, blk, err)

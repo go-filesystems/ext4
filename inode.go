@@ -251,6 +251,11 @@ func parseExtentRoot(f readerWriterAt, fsOffset int64, sb *superblock, buf []byt
 	if err != nil {
 		return nil, err
 	}
+	// Every leaf must lie inside the filesystem: the directory, delete, rename
+	// and write paths use PhysBlock directly, so they inherit the bound here.
+	if err := validateLeafBounds(sb, leaves, inodeNum); err != nil {
+		return nil, err
+	}
 	// Overlapping leaves make every consumer do the same work once per leaf.
 	if err := validateExtents(leaves, inodeNum); err != nil {
 		return nil, err
