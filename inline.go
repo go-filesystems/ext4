@@ -98,10 +98,9 @@ func (in *inode) dropInlineSystemData() {
 		if off+xattrEntrySize > len(buf) || off+xattrEntrySize+nameLen > len(buf) {
 			return
 		}
+		// next may pass len(buf) for a padded name, which only ends the loop;
+		// the system.data name has no padding, so the match below never uses it.
 		next := off + xattrEntrySize + ((nameLen + 3) &^ 3)
-		if next > len(buf) {
-			return
-		}
 		if nameIndex == xattrIndexSystem && string(buf[off+xattrEntrySize:off+xattrEntrySize+nameLen]) == "data" {
 			valueOffs := int(le.Uint16(buf[off+2:]))
 			valueInum := le.Uint32(buf[off+4:])

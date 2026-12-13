@@ -160,7 +160,7 @@ func TestAuditDropInlineSystemDataKeepsOtherEntries(t *testing.T) {
 	le.PutUint32(term[base+8:], 4)
 	copy(term[base+16:], "a")
 	// terminator at base+20 (zeroes), then a stray system.data entry.
-	s := base + 40
+	s := base + 36 // one empty 16-byte entry after the terminator start
 	term[s], term[s+1] = 4, xattrIndexSystem
 	le.PutUint16(term[s+2:], 200)
 	le.PutUint32(term[s+8:], 8)
@@ -170,6 +170,17 @@ func TestAuditDropInlineSystemDataKeepsOtherEntries(t *testing.T) {
 	(&inode{raw: term, num: 12}).dropInlineSystemData()
 	if !bytes.Equal(termBefore, term) {
 		t.Fatal("dropInlineSystemData read past the entry-table terminator")
+	}
+
+	// A system.data entry cut off by the end of the inode (header, then name)
+	// must be left alone and must not panic.
+	for _, cut := range []int{base + 8, base + 16, base + 18} {
+		trunc := append([]byte(nil), raw[:cut]...)
+		truncBefore := append([]byte(nil), trunc...)
+		(&inode{raw: trunc, num: 12}).dropInlineSystemData()
+		if !bytes.Equal(truncBefore, trunc) {
+			t.Fatalf("dropInlineSystemData modified an inode cut at %d", cut)
+		}
 	}
 
 	in := &inode{raw: raw, num: 12}
