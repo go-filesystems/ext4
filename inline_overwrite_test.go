@@ -124,6 +124,54 @@ func TestAuditDropInlineSystemDataKeepsOtherEntries(t *testing.T) {
 	copy(raw[e2+16:], "a")
 	copy(raw[base+210:], "YYYY")
 
+	// Not inline: a populated table must be left untouched.
+	plain := append([]byte(nil), raw...)
+	le.PutUint32(plain[inodeOffFlags:], 0)
+	plainBefore := append([]byte(nil), plain...)
+	(&inode{raw: plain, num: 12}).dropInlineSystemData()
+	if !bytes.Equal(plainBefore, plain) {
+		t.Fatal("dropInlineSystemData modified a non-inline inode")
+	}
+
+	// Inline but the in-inode area has no xattr magic: not a table, untouched.
+	nomagic := append([]byte(nil), raw...)
+	le.PutUint32(nomagic[hdr:], 0)
+	nomagicBefore := append([]byte(nil), nomagic...)
+	(&inode{raw: nomagic, num: 12}).dropInlineSystemData()
+	if !bytes.Equal(nomagicBefore, nomagic) {
+		t.Fatal("dropInlineSystemData modified an area without the xattr magic")
+	}
+	// An inode too short to hold the area must not panic or change.
+	short := append([]byte(nil), raw[:hdr+2]...)
+	shortBefore := append([]byte(nil), short...)
+	(&inode{raw: short, num: 12}).dropInlineSystemData()
+	if !bytes.Equal(shortBefore, short) {
+		t.Fatal("dropInlineSystemData modified a truncated inode")
+	}
+
+	// A system.data-looking entry placed after the table terminator is not part
+	// of the table and must not be touched.
+	term := make([]byte, 512)
+	le.PutUint16(term[128:], 32)
+	le.PutUint32(term[inodeOffFlags:], InodeFlagInlineData)
+	le.PutUint32(term[hdr:], xattrInodeMagic)
+	term[base], term[base+1] = 1, 1 // user.a
+	le.PutUint16(term[base+2:], 210)
+	le.PutUint32(term[base+8:], 4)
+	copy(term[base+16:], "a")
+	// terminator at base+20 (zeroes), then a stray system.data entry.
+	s := base + 40
+	term[s], term[s+1] = 4, xattrIndexSystem
+	le.PutUint16(term[s+2:], 200)
+	le.PutUint32(term[s+8:], 8)
+	copy(term[s+16:], "data")
+	copy(term[base+200:], "ZZZZZZZZ")
+	termBefore := append([]byte(nil), term...)
+	(&inode{raw: term, num: 12}).dropInlineSystemData()
+	if !bytes.Equal(termBefore, term) {
+		t.Fatal("dropInlineSystemData read past the entry-table terminator")
+	}
+
 	in := &inode{raw: raw, num: 12}
 	in.dropInlineSystemData()
 
@@ -141,13 +189,6 @@ func TestAuditDropInlineSystemDataKeepsOtherEntries(t *testing.T) {
 	}
 	if raw[base+20] != 0 || raw[base+21] != 0 {
 		t.Fatal("entry table not re-terminated")
-	}
-	// Not inline: nothing happens.
-	le.PutUint32(raw[inodeOffFlags:], 0)
-	before := append([]byte(nil), raw...)
-	in.dropInlineSystemData()
-	if !bytes.Equal(before, raw) {
-		t.Fatal("dropInlineSystemData modified a non-inline inode")
 	}
 }
 
