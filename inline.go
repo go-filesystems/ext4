@@ -70,6 +70,69 @@ func (in *inode) isInline() bool {
 	return in.flags()&InodeFlagInlineData != 0
 }
 
+// dropInlineSystemData removes the in-inode "system.data" xattr of an inode
+// that is leaving inline mode, so its old overflow bytes are not left behind as
+// an attribute of a file whose data now lives in blocks. Other in-inode
+// attributes are kept: later entries are shifted up over the removed one (their
+// value offsets are unchanged) and the value bytes are zeroed. It does nothing
+// unless the inode still carries INLINE_DATA_FL, so call it before clearing the
+// flag.
+func (in *inode) dropInlineSystemData() {
+	if !in.isInline() {
+		return
+	}
+	le := binary.LittleEndian
+	hdr := 128 + in.inodeExtraIsize()
+	if hdr+4 > len(in.raw) || le.Uint32(in.raw[hdr:]) != xattrInodeMagic {
+		return
+	}
+	buf := in.raw
+	start := hdr + 4
+	off := start
+	for off+4 <= len(buf) {
+		nameLen := int(buf[off])
+		nameIndex := buf[off+1]
+		if nameLen == 0 && nameIndex == 0 {
+			return
+		}
+		if off+xattrEntrySize > len(buf) || off+xattrEntrySize+nameLen > len(buf) {
+			return
+		}
+		next := off + xattrEntrySize + ((nameLen + 3) &^ 3)
+		if next > len(buf) {
+			return
+		}
+		if nameIndex == xattrIndexSystem && string(buf[off+xattrEntrySize:off+xattrEntrySize+nameLen]) == "data" {
+			valueOffs := int(le.Uint16(buf[off+2:]))
+			valueInum := le.Uint32(buf[off+4:])
+			valueSize := int(le.Uint32(buf[off+8:]))
+			if valueInum == 0 && valueSize > 0 {
+				if vs := start + valueOffs; vs >= 0 && vs+valueSize <= len(buf) {
+					clear(buf[vs : vs+valueSize])
+				}
+			}
+			// Shift the rest of the entry table (up to its 4-byte terminator)
+			// over this entry.
+			end := next
+			for end+4 <= len(buf) && !(buf[end] == 0 && buf[end+1] == 0) {
+				nl := int(buf[end])
+				step := xattrEntrySize + ((nl + 3) &^ 3)
+				if end+step > len(buf) {
+					break
+				}
+				end += step
+			}
+			copy(buf[off:], buf[next:min(end+4, len(buf))])
+			tail := end + 4 - (next - off)
+			if tail < len(buf) && tail >= off {
+				clear(buf[tail:min(end+4, len(buf))])
+			}
+			return
+		}
+		off = next
+	}
+}
+
 // findSystemDataXattr searches an xattr entry table for the "system.data"
 // attribute and returns its value bytes. entriesStart is the offset (within
 // buf) of the first entry; valueBase is the offset that e_value_offs values

@@ -1,7 +1,9 @@
 package filesystem_ext4
 
 import (
+	"bytes"
 	"encoding/binary"
+	"path/filepath"
 	"testing"
 )
 
@@ -23,6 +25,129 @@ func TestAuditWriteExtentTreeDepthOneClearsInlineFlag(t *testing.T) {
 	flags := binary.LittleEndian.Uint32(in.raw[inodeOffFlags:])
 	if flags&InodeFlagInlineData != 0 || flags&InodeFlagExtents == 0 {
 		t.Fatalf("flags %#x: want EXTENTS_FL set and INLINE_DATA_FL clear", flags)
+	}
+}
+
+// End to end: overwrite an inline file with data that lands in more than four
+// extents (free space fragmented first). The file must read back intact, no
+// longer be inline, and must not keep a stale in-inode system.data xattr.
+func TestAuditOverwriteInlineFileWithFragmentedData(t *testing.T) {
+	dir := fixtureDir(t)
+	fsIfc, err := Open(filepath.Join(dir, "ext4_4k.img"), -1)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer fsIfc.Close()
+	fs := fsIfc.(*ext4FS)
+	rw := getRW(fs)
+
+	in, err := lookupPath(rw, fs.partOffset, fs.sb, "/small_inline.txt")
+	if err != nil {
+		t.Fatalf("lookupPath: %v", err)
+	}
+	if !in.isInline() {
+		t.Skip("fixture inode does not use inline data")
+	}
+
+	// Fragment free space: take every free block, then give every other one of
+	// the first 40 back, so no run of free blocks is longer than one.
+	var blocks []uint64
+	for {
+		got, err := allocBlocks(rw, fs.partOffset, fs.sb, 1)
+		if err != nil {
+			break
+		}
+		blocks = append(blocks, got...)
+	}
+	if len(blocks) < 40 {
+		t.Fatalf("only %d free blocks to fragment", len(blocks))
+	}
+	blocks = blocks[:40]
+	for i := 0; i < len(blocks); i += 2 {
+		if err := freeBlock(rw, fs.partOffset, fs.sb, blocks[i]); err != nil {
+			t.Fatalf("freeBlock: %v", err)
+		}
+	}
+
+	bs := int(fs.sb.BlockSize)
+	data := detFile(7, 12*bs)
+	if err := fs.WriteFile("/small_inline.txt", data, 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	got, err := fs.ReadFile("/small_inline.txt")
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	if !bytes.Equal(got, data) {
+		t.Fatalf("read back %d bytes, differs from the %d written", len(got), len(data))
+	}
+	in2, err := lookupPath(rw, fs.partOffset, fs.sb, "/small_inline.txt")
+	if err != nil {
+		t.Fatalf("lookupPath after: %v", err)
+	}
+	if in2.isInline() {
+		t.Fatal("inode still claims INLINE_DATA_FL after the overwrite")
+	}
+	exts, err := in2.extents(rw, fs.partOffset, fs.sb)
+	if err != nil {
+		t.Fatalf("extents: %v", err)
+	}
+	if len(exts) <= 4 {
+		t.Skipf("allocator produced %d extents; fragmented path not exercised", len(exts))
+	}
+	if v, ok, err := in2.systemDataValue(rw, fs.partOffset, fs.sb); err == nil && ok && len(v) != 0 {
+		t.Fatalf("stale system.data xattr of %d bytes left on the inode", len(v))
+	}
+}
+
+// dropInlineSystemData removes only the system.data entry: a following
+// attribute is shifted up and still readable, the old value is zeroed.
+func TestAuditDropInlineSystemDataKeepsOtherEntries(t *testing.T) {
+	le := binary.LittleEndian
+	raw := make([]byte, 512)
+	le.PutUint16(raw[128:], 32) // i_extra_isize
+	le.PutUint32(raw[inodeOffFlags:], InodeFlagInlineData)
+	hdr := 128 + 32
+	le.PutUint32(raw[hdr:], xattrInodeMagic)
+	base := hdr + 4
+	// Entry 1: system.data (index 7), value at base+200, 8 bytes.
+	raw[base], raw[base+1] = 4, xattrIndexSystem
+	le.PutUint16(raw[base+2:], 200)
+	le.PutUint32(raw[base+8:], 8)
+	copy(raw[base+16:], "data")
+	copy(raw[base+200:], "XXXXXXXX")
+	// Entry 2: user.a (index 1), value at base+210, 4 bytes.
+	e2 := base + 20
+	raw[e2], raw[e2+1] = 1, 1
+	le.PutUint16(raw[e2+2:], 210)
+	le.PutUint32(raw[e2+8:], 4)
+	copy(raw[e2+16:], "a")
+	copy(raw[base+210:], "YYYY")
+
+	in := &inode{raw: raw, num: 12}
+	in.dropInlineSystemData()
+
+	if _, found, _ := findSystemDataXattr(raw, base, base); found {
+		t.Fatal("system.data still present")
+	}
+	if raw[base] != 1 || raw[base+1] != 1 || string(raw[base+16:base+17]) != "a" {
+		t.Fatalf("second entry was not shifted up: % x", raw[base:base+24])
+	}
+	if string(raw[base+210:base+214]) != "YYYY" {
+		t.Fatal("the other attribute's value was disturbed")
+	}
+	if string(raw[base+200:base+208]) == "XXXXXXXX" {
+		t.Fatal("old system.data value not zeroed")
+	}
+	if raw[base+20] != 0 || raw[base+21] != 0 {
+		t.Fatal("entry table not re-terminated")
+	}
+	// Not inline: nothing happens.
+	le.PutUint32(raw[inodeOffFlags:], 0)
+	before := append([]byte(nil), raw...)
+	in.dropInlineSystemData()
+	if !bytes.Equal(before, raw) {
+		t.Fatal("dropInlineSystemData modified a non-inline inode")
 	}
 }
 

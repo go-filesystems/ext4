@@ -575,6 +575,7 @@ func (in *inode) setInlineExtents(exts []extentLeaf) error {
 	flags |= InodeFlagExtents
 	// The data now lives in blocks: an inode that was inline must stop
 	// claiming i_block holds the data.
+	in.dropInlineSystemData()
 	flags &^= InodeFlagInlineData
 	binary.LittleEndian.PutUint32(in.raw[inodeOffFlags:], flags)
 	return nil
