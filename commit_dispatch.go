@@ -511,7 +511,11 @@ func (w *commitWorker) run() {
 						// the captured in-task bitmap when it matches the same
 						// absolute offset; otherwise read from backing file.
 						bbAbs := t.fsOffset + int64(d.BlockBitmapBlock)*bs
-						if lastBitmap != nil && lastBitmapStartAbs == bbAbs {
+						if t.sb.tracksUnused() && d.Flags&bgBlockUninit != 0 {
+							// BLOCK_UNINIT: the on-disk bitmap is not initialised
+							// (all zero), so counting its clear bits would report
+							// the group's overhead as free. Keep the descriptor's count.
+						} else if lastBitmap != nil && lastBitmapStartAbs == bbAbs {
 							max := int(t.sb.BlocksPerGroup)
 							if max > len(lastBitmap)*8 {
 								max = len(lastBitmap) * 8
@@ -543,7 +547,9 @@ func (w *commitWorker) run() {
 						}
 						// Compute inode bitmap offset and authoritative inode free count
 						ibAbs := t.fsOffset + int64(d.InodeBitmapBlock)*bs
-						if lastBitmap != nil && lastBitmapStartAbs == ibAbs {
+						if d.inodeUninit(t.sb) {
+							// INODE_UNINIT: same, the stored inode bitmap is not valid.
+						} else if lastBitmap != nil && lastBitmapStartAbs == ibAbs {
 							max := int(t.sb.InodesPerGroup)
 							if max > len(lastBitmap)*8 {
 								max = len(lastBitmap) * 8

@@ -117,3 +117,26 @@ func decodeInodeTimes(raw []byte) filesystem.FileTimes {
 	}
 	return ft
 }
+
+// encodeInodeTime stores t into the base field at base and, when the inode is
+// large enough to announce the _extra word (the decoder's `fits` rule), the
+// nanoseconds and epoch bits there, so what decodeInodeTimes reads back is what
+// was set. Without the _extra word only whole seconds are kept, truncated to the
+// 32-bit signed field.
+func encodeInodeTime(raw []byte, base, extra int, t time.Time) {
+	le := binary.LittleEndian
+	sec := t.Unix()
+	le.PutUint32(raw[base:], uint32(int32(sec)))
+	limit := inodeGoodOldSize
+	if len(raw) >= inodeOffExtraIsize+2 {
+		limit += int(le.Uint16(raw[inodeOffExtraIsize:]))
+	}
+	if limit > len(raw) {
+		limit = len(raw)
+	}
+	if extra+4 > limit {
+		return
+	}
+	epoch := uint32((sec-int64(int32(sec)))>>32) & 3
+	le.PutUint32(raw[extra:], uint32(t.Nanosecond())<<2|epoch)
+}

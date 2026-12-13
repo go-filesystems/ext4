@@ -210,6 +210,10 @@ func lookupParent(f readerWriterAt, fsOffset int64, sb *superblock, path string)
 	if name == "" {
 		return nil, "", fmt.Errorf("ext4: path must not end with /")
 	}
+	// Refuse before any inode or block is allocated for the new entry.
+	if len(name) > MaxNameLen {
+		return nil, "", fmt.Errorf("ext4: name of %d bytes: %w", len(name), ErrNameTooLong)
+	}
 	dirPath := strings.Join(parts[:len(parts)-1], "/")
 	var dirIno *inode
 	var err error
@@ -263,6 +267,11 @@ func addDirEntry(f readerWriterAt, fsOffset int64, sb *superblock,
 func addDirEntryWithTx(tx *Transaction, f readerWriterAt, fsOffset int64, sb *superblock,
 	dirIno *inode, childIno uint32, name string, fileType uint8) (func(), error) {
 
+	// The on-disk name_len is one byte (EXT4_NAME_LEN = 255): a longer name
+	// would be stored truncated under a different name (issue #56).
+	if len(name) > MaxNameLen {
+		return nil, fmt.Errorf("ext4: name of %d bytes: %w", len(name), ErrNameTooLong)
+	}
 	needed := minDirentSize(len(name))
 	exts, err := dirIno.extents(f, fsOffset, sb)
 	if err != nil {

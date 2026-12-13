@@ -31,18 +31,29 @@ import (
 // single-indirect block 1024 times, turning three blocks on disk into a million
 // leaves in memory.
 func (in *inode) blockMapExtents(f readerWriterAt, fsOffset int64, sb *superblock) ([]extentLeaf, error) {
+	out, _, err := in.blockMapWalk(f, fsOffset, sb, false)
+	return out, err
+}
+
+// blockMapWalk is blockMapExtents that can also report the indirect blocks and,
+// with all set, ignores i_size and walks every pointer the inode holds (what
+// freeing the file needs: blocks past i_size still belong to it). The same
+// budget, bounds and double-visit checks apply.
+func (in *inode) blockMapWalk(f readerWriterAt, fsOffset int64, sb *superblock, all bool) ([]extentLeaf, []uint64, error) {
 	bs := uint64(sb.BlockSize)
 	if bs < 4 {
-		return nil, fmt.Errorf("ext4: blockMap: invalid block size %d", sb.BlockSize)
+		return nil, nil, fmt.Errorf("ext4: blockMap: invalid block size %d", sb.BlockSize)
 	}
-	if in.size == 0 {
-		return nil, nil
-	}
+	// A size of zero gives nblocks == 0 and both loops below are skipped.
 	nblocks := in.size / bs
 	if in.size%bs != 0 {
 		nblocks++
 	}
 	ptrs := bs / 4
+	if all {
+		nblocks = 12 + ptrs + ptrs*ptrs + ptrs*ptrs*ptrs
+	}
+	var meta []uint64
 	le := binary.LittleEndian
 	iblock := in.raw[inodeOffBlock : inodeOffBlock+60]
 
@@ -95,6 +106,7 @@ func (in *inode) blockMapExtents(f readerWriterAt, fsOffset int64, sb *superbloc
 		if err := visited.Check(blk); err != nil {
 			return fmt.Errorf("ext4: inode %d block map reuses indirect block %d: %w", in.num, blk, err)
 		}
+		meta = append(meta, blk)
 		buf, err := readRawBlock(f, fsOffset, sb, blk)
 		if err != nil {
 			return err
@@ -122,7 +134,7 @@ func (in *inode) blockMapExtents(f readerWriterAt, fsOffset int64, sb *superbloc
 	for i := uint64(0); i < 12 && i < nblocks; i++ {
 		if p := uint64(le.Uint32(iblock[i*4:])); p != 0 {
 			if err := emit(i, p); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
 	}
@@ -133,12 +145,12 @@ func (in *inode) blockMapExtents(f readerWriterAt, fsOffset int64, sb *superbloc
 		}
 		if p := uint64(le.Uint32(iblock[(11+level)*4:])); p != 0 {
 			if err := walk(level, p, base); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
 		base += span[level]
 	}
-	return out, nil
+	return out, meta, nil
 }
 
 // blockMapData reads the full content of a block-map file, honouring sparse

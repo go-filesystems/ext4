@@ -79,6 +79,16 @@ func openFromDevice(dev blockDevice, partIndex int, opts Options) (filesystem.Fi
 		dev.Close()
 		return nil, err
 	}
+	if err := sb.checkReadable(); err != nil {
+		dev.Close()
+		return nil, err
+	}
+	// A feature the writer does not maintain makes the image read-only: every
+	// write (and Truncate) through the device fails with ErrUnsupportedFeature,
+	// so no mutating path can corrupt it.
+	if werr := sb.checkWritable(); werr != nil {
+		dev = &readOnlyDevice{blockDevice: dev, err: werr}
+	}
 	if devSize > off {
 		sb.deviceBytes = devSize - off
 	}
