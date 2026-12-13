@@ -123,6 +123,7 @@ func writeExtentTree(f readerWriterAt, fsOffset int64, sb *superblock, in *inode
 	// Set EXT4_EXTENTS_FL.
 	flags := binary.LittleEndian.Uint32(in.raw[inodeOffFlags:])
 	flags |= InodeFlagExtents
+	flags &^= InodeFlagInlineData
 	binary.LittleEndian.PutUint32(in.raw[inodeOffFlags:], flags)
 
 	return nil
@@ -664,6 +665,7 @@ func writeFile(f readerWriterAt, baseF readerWriterAt, pj *Journal, fsOffset int
 		// Mark extents flag.
 		flags := binary.LittleEndian.Uint32(ino.raw[inodeOffFlags:])
 		flags |= InodeFlagExtents
+		flags &^= InodeFlagInlineData
 		binary.LittleEndian.PutUint32(ino.raw[inodeOffFlags:], flags)
 		il.UnlockOwner(owner)
 	}
